@@ -79,6 +79,14 @@ async function syncBlocks(user,remote){
  }
  return result.length;
 }
+async function syncEmployees(user,remote){
+ const key='clerc_employees_v1',pk='clerc_employees_pending_v1',prefix='employee:';
+ const local=readJson(key,[]),changes=readJson(pk,{}),cloud=new Map(remote.filter(r=>String(r.record_id).startsWith(prefix)).map(r=>[String(r.record_id).slice(prefix.length),r.payload.employee]).filter(([,e])=>e));
+ const writes={...changes};for(const e of local)if(!cloud.has(e.id)&&!writes[e.id])writes[e.id]=e;
+ if(Object.keys(writes).length){await req('/rest/v1/clerc_v18_sync?on_conflict=owner_id,record_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(Object.values(writes).map(e=>({owner_id:user.id,record_id:prefix+e.id,payload:{employee:e},updated_at:new Date().toISOString()})))});const latest=readJson(pk,{});for(const [id,e] of Object.entries(writes)){cloud.set(id,e);if(JSON.stringify(latest[id])===JSON.stringify(e))delete latest[id]}localStorage.setItem(pk,JSON.stringify(latest))}
+ for(const [id,e] of Object.entries(readJson(pk,{})))cloud.set(id,e);
+ localStorage.setItem(key,JSON.stringify([...cloud.values()]));document.dispatchEvent(new Event('clerc-employees-changed'));
+}
 async function sync(){
  if(!auth)return;
  if(busy){queued=true;return}
@@ -89,8 +97,8 @@ async function sync(){
   const user=await req('/auth/v1/user');
   if(!user.id)throw Error('No se pudo identificar la cuenta');
   const remote=await req('/rest/v1/clerc_v18_sync?select=record_id,payload,updated_at&owner_id=eq.'+encodeURIComponent(user.id));
-  const blockCount=await syncBlocks(user,remote);
-  const tombstones=deleted();for(const r of (remote||[]).filter(r=>!String(r.record_id).startsWith(blockPrefix))){if(r.payload?._deleted)tombstones[String(r.record_id)]=r.updated_at||new Date().toISOString()}saveDeleted(tombstones);const remoteMap=new Map((remote||[]).filter(r=>!String(r.record_id).startsWith(blockPrefix)&&r.payload?.id&&!r.payload?._deleted&&!tombstones[String(r.record_id)]).map(r=>[String(r.record_id),r.payload]));
+  const blockCount=await syncBlocks(user,remote); await syncEmployees(user,remote||[]);
+  const tombstones=deleted();for(const r of (remote||[]).filter(r=>!String(r.record_id).startsWith(blockPrefix)&&!String(r.record_id).startsWith('employee:'))){if(r.payload?._deleted)tombstones[String(r.record_id)]=r.updated_at||new Date().toISOString()}saveDeleted(tombstones);const remoteMap=new Map((remote||[]).filter(r=>!String(r.record_id).startsWith(blockPrefix)&&!String(r.record_id).startsWith('employee:')&&r.payload?.id&&!r.payload?._deleted&&!tombstones[String(r.record_id)]).map(r=>[String(r.record_id),r.payload]));
   const local=load();
   const localMap=new Map(local.filter(x=>x?.id&&!tombstones[String(x.id)]).map(x=>[String(x.id),x]));
   const changes=pending();
@@ -126,7 +134,7 @@ $('cloudChangePass').onclick=async()=>{try{let password=$('cloudNewPass').value;
 $('cloudSync').onclick=sync;$('cloudLogout').onclick=()=>{auth=null;localStorage.removeItem(sessionKey);display();status('Sesión cerrada. Tus datos locales se conservan.')};
 try{auth=JSON.parse(localStorage.getItem(sessionKey)||'null')}catch{}
 let hash=new URLSearchParams(location.hash.slice(1));if(hash.get('type')==='recovery'&&hash.get('access_token')){setAuth({access_token:hash.get('access_token'),refresh_token:hash.get('refresh_token'),expires_at:Math.floor(Date.now()/1000)+3600});$('cloudReset').hidden=false;history.replaceState(null,'',location.pathname)}
-display();if(auth)sync();document.addEventListener('clerc-blocks-sync-request',()=>{if(auth)sync()});
+document.addEventListener('clerc-employees-sync-request',()=>{if(auth)sync()});display();if(auth)sync();document.addEventListener('clerc-blocks-sync-request',()=>{if(auth)sync()});
 function resumeSync(){if(auth&&navigator.onLine&&!document.hidden)sync()}
 window.addEventListener('focus',resumeSync);
 window.addEventListener('online',resumeSync);
